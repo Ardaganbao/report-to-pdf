@@ -568,6 +568,14 @@ $url = "$root_URL/?p=$article"
 $htmlContent = Invoke-RestMethod   -Uri $url  -WebSession $session
 $htmlContent = Add-GraphImages -Html $htmlContent -WorkFolder $TempFolder
 $htmlContent = Expand-MoseActions -Html $htmlContent
+# Icons written as HTML codes (&#x1F7E2;, as MOSE and the summaries write them, since WordPress's Markdown
+# block breaks on the emoji characters) back to the characters, so that they get the images below like
+# the emoji themselves. Only the codes of symbols and emoji (U+2300 and up): &#60; and the like stay codes.
+$htmlContent = [regex]::Replace($htmlContent, '&#(?:[xX]([0-9A-Fa-f]{4,6})|(\d{4,7}));', {
+    param($match)
+    $code = if ($match.Groups[1].Success) { [Convert]::ToInt32($match.Groups[1].Value, 16) } else { [int]$match.Groups[2].Value }
+    if ($code -ge 0x2300 -and $code -le 0x10FFFF -and ($code -lt 0xD800 -or $code -gt 0xDFFF)) { [char]::ConvertFromUtf32($code) } else { $match.Value }
+  })
 $checkEmoji = [char]0x2705
 $htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":white_check_mark:" class="emoji" src="https://gi.grassone.be/wp-content/plugins/wp-githuber-md/assets/vendor/emojify/images/white_check_mark.png" title=":white_check_mark:">')
 
@@ -585,6 +593,8 @@ $htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmidd
 
 $checkEmoji = '⚠️'
 $htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":warning:" class="emoji" src="https://markdown-editor.github.io/emoji/warning.png" title=":warning:">')
+# The same sign without its FE0F part (U+26A0 alone).
+$htmlContent = $htmlContent.Replace([string][char]0x26A0, '<img align="absmiddle" alt=":warning:" class="emoji" src="https://markdown-editor.github.io/emoji/warning.png" title=":warning:">')
 
 $layoutClassMatches = [regex]::Matches($htmlContent, 'class=["'']([^"'']+)["'']', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 $layoutClassNames = @(
