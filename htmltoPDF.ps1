@@ -398,6 +398,92 @@ function Expand-MoseActions {
   return $Html
 }
 
+# A 64 px PNG drawn by $Draw (given the Graphics, anti-aliased, on a transparent background), as a data: URI.
+function New-IconDataUri {
+  param([scriptblock]$Draw)
+  Add-Type -AssemblyName System.Drawing
+  $bitmap = New-Object System.Drawing.Bitmap(64, 64)
+  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $graphics.Clear([System.Drawing.Color]::Transparent)
+    & $Draw $graphics
+    $stream = New-Object System.IO.MemoryStream
+    $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+    return "data:image/png;base64,$([Convert]::ToBase64String($stream.ToArray()))"
+  }
+  finally {
+    $graphics.Dispose()
+    $bitmap.Dispose()
+  }
+}
+
+function New-IconPen {
+  param([string]$Color, [float]$Width)
+  $pen = New-Object System.Drawing.Pen([System.Drawing.ColorTranslator]::FromHtml($Color), $Width)
+  $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+  $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+  $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+  return $pen
+}
+
+# A coloured circle (the status pills), with a border for the white one.
+function New-CircleIcon {
+  param([string]$Fill, [string]$Border = '')
+  New-IconDataUri {
+    param($g)
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml($Fill))), 4, 4, 56, 56)
+    if ($Border) { $g.DrawEllipse((New-IconPen $Border 4), 6, 6, 52, 52) }
+  }
+}
+
+# The emoji of the page (the characters, the HTML codes being turned into them before) as images drawn
+# here, inside the HTML: the PDF depends on no file of the site for them. The warning sign with its FE0F
+# part comes before the sign alone.
+function Convert-EmojiToImages {
+  param([string]$Html)
+
+  $check = New-IconDataUri {
+    param($g)
+    $box = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $box.AddArc(2, 2, 16, 16, 180, 90); $box.AddArc(46, 2, 16, 16, 270, 90)
+    $box.AddArc(46, 46, 16, 16, 0, 90); $box.AddArc(2, 46, 16, 16, 90, 90)
+    $box.CloseFigure()
+    $g.FillPath((New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#77B255'))), $box)
+    $g.DrawLines((New-IconPen '#FFFFFF' 9), [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(16, 33)), (New-Object System.Drawing.PointF(27, 45)), (New-Object System.Drawing.PointF(48, 19))))
+  }
+  $cross = New-IconDataUri {
+    param($g)
+    $pen = New-IconPen '#DD2E44' 11
+    $g.DrawLine($pen, 14, 14, 50, 50)
+    $g.DrawLine($pen, 50, 14, 14, 50)
+  }
+  $warning = New-IconDataUri {
+    param($g)
+    $triangle = [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(32, 6)), (New-Object System.Drawing.PointF(60, 56)), (New-Object System.Drawing.PointF(4, 56)))
+    $g.FillPolygon((New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#FFCC4D'))), $triangle)
+    $g.DrawPolygon((New-IconPen '#FFCC4D' 6), $triangle)
+    $g.DrawLine((New-IconPen '#231F20' 7), 32, 23, 32, 39)
+    $g.FillEllipse((New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#231F20'))), 28.5, 44.5, 7, 7)
+  }
+  $icons = @(
+    @{ Chars = [string][char]0x26A0 + [char]0xFE0F; Name = 'warning'; Uri = $warning }
+    @{ Chars = [string][char]0x26A0; Name = 'warning'; Uri = $warning }
+    @{ Chars = [string][char]0x2705; Name = 'white_check_mark'; Uri = $check }
+    @{ Chars = [string][char]0x274C; Name = 'x'; Uri = $cross }
+    @{ Chars = [char]::ConvertFromUtf32(0x1F534); Name = 'red_circle'; Uri = (New-CircleIcon '#DD2E44') }
+    @{ Chars = [char]::ConvertFromUtf32(0x1F7E0); Name = 'orange_circle'; Uri = (New-CircleIcon '#F4900C') }
+    @{ Chars = [char]::ConvertFromUtf32(0x1F7E1); Name = 'yellow_circle'; Uri = (New-CircleIcon '#FDCB58') }
+    @{ Chars = [char]::ConvertFromUtf32(0x1F7E2); Name = 'green_circle'; Uri = (New-CircleIcon '#78B159') }
+    @{ Chars = [string][char]0x26AA; Name = 'white_circle'; Uri = (New-CircleIcon '#E6E7E8' '#99AAB5') }
+  )
+  foreach ($icon in $icons) {
+    $tag = '<img align="absmiddle" alt=":{0}:" class="emoji" src="{1}" title=":{0}:" style="height:1em;width:1em;">' -f $icon.Name, $icon.Uri
+    $Html = $Html.Replace($icon.Chars, $tag)
+  }
+  return $Html
+}
+
 # The headings wkhtmltopdf recorded for one rendered section, in page order, as {Title; Page} (the
 # page is 1-based within that section's PDF). Read as UTF-8 so accented titles match the headings.
 function Get-OutlineItems {
@@ -576,25 +662,10 @@ $htmlContent = [regex]::Replace($htmlContent, '&#(?:[xX]([0-9A-Fa-f]{4,6})|(\d{4
     $code = if ($match.Groups[1].Success) { [Convert]::ToInt32($match.Groups[1].Value, 16) } else { [int]$match.Groups[2].Value }
     if ($code -ge 0x2300 -and $code -le 0x10FFFF -and ($code -lt 0xD800 -or $code -gt 0xDFFF)) { [char]::ConvertFromUtf32($code) } else { $match.Value }
   })
-$checkEmoji = [char]0x2705
-$htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":white_check_mark:" class="emoji" src="https://gi.grassone.be/wp-content/plugins/wp-githuber-md/assets/vendor/emojify/images/white_check_mark.png" title=":white_check_mark:">')
-
- 
-$checkEmoji = '🔴'
-$htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":red_circle:" class="emoji" src="https://gi.grassone.be/wp-content/plugins/wp-githuber-md/assets/vendor/emojify/images/red_circle.png" title=":red_circle:">')
-$checkEmoji = '🟠'
-$htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":orange_circle:" class="emoji" src="http://gi.grassone.be/wp-content/uploads/sites/5/2026/10/large_orange_circle.png" title=":orange_circle:">')
-
-$checkEmoji = '🟢'
-$htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":green_circle:" class="emoji" src="http://gi.grassone.be/wp-content/uploads/sites/5/2026/10/large_green_circle.png" title=":green_circle:">')
-
-$checkEmoji = '❌'
-$htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":x:" class="emoji" src="https://gi.grassone.be/wp-content/plugins/wp-githuber-md/assets/vendor/emojify/images/x.png" title=":x:">')
-
-$checkEmoji = '⚠️'
-$htmlContent = $htmlContent.Replace($checkEmoji.ToString(), '<img align="absmiddle" alt=":warning:" class="emoji" src="https://markdown-editor.github.io/emoji/warning.png" title=":warning:">')
-# The same sign without its FE0F part (U+26A0 alone).
-$htmlContent = $htmlContent.Replace([string][char]0x26A0, '<img align="absmiddle" alt=":warning:" class="emoji" src="https://markdown-editor.github.io/emoji/warning.png" title=":warning:">')
+# The icons as images drawn here and put inside the page (data: URIs), not files of the site: the red
+# circle, check mark and cross were images of the Githuber MD plugin, which its update removed, so the
+# PDF showed an empty box for them. Drawn at 64 px in the colours of the usual emoji, shown 1em high.
+$htmlContent = Convert-EmojiToImages -Html $htmlContent
 
 $layoutClassMatches = [regex]::Matches($htmlContent, 'class=["'']([^"'']+)["'']', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 $layoutClassNames = @(
